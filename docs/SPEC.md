@@ -6,7 +6,8 @@ The app only **observes**. It never approves, denies, or changes anything Claude
 
 ## 0. Constraints (read first)
 
-- **Toolchain:** Command Line Tools only (Swift 6.x, **no Xcode**). Use **SwiftPM** (`Package.swift`) and **Swift Testing** (`import Testing`), not XCTest. Do not create an `.xcodeproj`.
+- **Toolchain:** Command Line Tools only (Swift 6.x, **no Xcode**). Use **SwiftPM** (`Package.swift`) and **Swift Testing** (`import Testing`), not XCTest. Do not create an `.xcodeproj`. On newer SDKs `@State` is a macro whose plugin ships only with Xcode, so views use the `ViewState` typealias for the same property wrapper.
+- **Distribution:** GitHub Actions CI on every PR. Pushing a `v*` tag makes a draft release with an Ed25519-signed checksum list. There's a one-line `scripts/install.sh` and a signed in-app updater. See [RELEASE.md](RELEASE.md).
 - **App bundle:** `UNUserNotificationCenter` and a Dock icon need a real `.app` with a bundle ID. Provide `scripts/bundle.sh`. It runs `swift build -c release`, wraps the binary in `build/AIIndustry.app` with an `Info.plist` (`CFBundleIdentifier = dev.blackfenzer.aiindustry`, `LSMinimumSystemVersion = 14.0`), and ad-hoc signs it (`codesign -s -`).
 - **No third-party dependencies.**
 - **State lives in memory only.** Quitting the app clears it. No persistence.
@@ -42,7 +43,7 @@ Every facility snaps to integer tiles and has `2pt` corners, a `1.5pt` border (`
 
 ### 1.3 Belts
 - A `10pt` track (`#232A2E`) with `1pt` rails (`#3A444A`).
-- **Routing is one fixed shape: H–V–H.** A belt leaves the output port horizontally to a vertical channel at the integer tile column halfway between the two facilities, runs vertically to the target's port row, then runs horizontally into the input port. Every turn is 90° on a tile centerline. No pathfinding. Belts may share a vertical channel.
+- **Routing is one fixed shape: H–V–H.** A belt leaves the output port horizontally, turns down or up in a vertical lane on a tile centerline, then turns into the input port. Every turn is 90°. No pathfinding. When one source fans out, each belt gets its own lane, and the lowest output turns first, so a source's belts never overlap. Belts merging into one target may share a lane.
 - **States:**
   - Idle: dim static chevrons, `#475569`.
   - Active: `#F5C518` chevrons scrolling from output to input at 40 pt/s. Each event that hits the target facility sends one `12×8pt` `#F5C518` packet along the belt over about 1 s.
@@ -152,4 +153,4 @@ Start by proposing the file list and the Phase 1 plan, then implement Phase 1.
 - **Custom Dock tile view with running count:** the badge covers "needs attention". Add it if the running count matters at a glance.
 - **Hard-coded host app list** (Claude Desktop, VS Code, iTerm2): replaced by `__CFBundleIdentifier`, which works for any host.
 - **Infinite canvas:** the layout is bounded, so pan and zoom over its bounding box is enough.
-- **`TaskCreated` event:** subagents use `SubagentStart`. Add `TaskCreated` only if the hooks docs list it.
+- **`TaskCreated` / `TaskCompleted` events:** these exist, but they track the task list, not subagents. Subagents use `SubagentStart`.

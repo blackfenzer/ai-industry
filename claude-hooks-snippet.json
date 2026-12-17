@@ -1,0 +1,157 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:48912/events",
+            "timeout": 2,
+            "headers": {
+              "X-Host-Bundle": "$__CFBundleIdentifier"
+            },
+            "allowedEnvVars": [
+              "__CFBundleIdentifier"
+            ]
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:48912/events",
+            "timeout": 2,
+            "headers": {
+              "X-Host-Bundle": "$__CFBundleIdentifier"
+            },
+            "allowedEnvVars": [
+              "__CFBundleIdentifier"
+            ]
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:48912/events",
+            "timeout": 2,
+            "headers": {
+              "X-Host-Bundle": "$__CFBundleIdentifier"
+            },
+            "allowedEnvVars": [
+              "__CFBundleIdentifier"
+            ]
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:48912/events",
+            "timeout": 2,
+            "headers": {
+              "X-Host-Bundle": "$__CFBundleIdentifier"
+            },
+            "allowedEnvVars": [
+              "__CFBundleIdentifier"
+            ]
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:48912/events",
+            "timeout": 2,
+            "headers": {
+              "X-Host-Bundle": "$__CFBundleIdentifier"
+            },
+            "allowedEnvVars": [
+              "__CFBundleIdentifier"
+            ]
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:48912/events",
+            "timeout": 2,
+            "headers": {
+              "X-Host-Bundle": "$__CFBundleIdentifier"
+            },
+            "allowedEnvVars": [
+              "__CFBundleIdentifier"
+            ]
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:48912/events",
+            "timeout": 2,
+            "headers": {
+              "X-Host-Bundle": "$__CFBundleIdentifier"
+            },
+            "allowedEnvVars": [
+              "__CFBundleIdentifier"
+            ]
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:48912/events",
+            "timeout": 2,
+            "headers": {
+              "X-Host-Bundle": "$__CFBundleIdentifier"
+            },
+            "allowedEnvVars": [
+              "__CFBundleIdentifier"
+            ]
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:48912/events",
+            "timeout": 2,
+            "headers": {
+              "X-Host-Bundle": "$__CFBundleIdentifier"
+            },
+            "allowedEnvVars": [
+              "__CFBundleIdentifier"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

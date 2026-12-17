@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Tag matches VERSION
+        run: test "v$(cat VERSION)" = "$GITHUB_REF_NAME"
+
+      - name: Test
+        run: swift test
+
+      - name: Package
+        run: scripts/bundle.sh
+
+      - name: Sign checksum list
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -eu
+          test -n "$UPDATE_SIGNING_KEY" || { echo "::error::UPDATE_SIGNING_KEY secret is missing"; exit 1; }
+          v=$(cat VERSION)
+          ossl="$(brew --prefix openssl@3)/bin/openssl"
+          sums="build/AI-Industry-$v-checksums.txt"
+          { echo "AI Industry $v"; (cd build && shasum -a 256 "AI-Industry-$v-macos-arm64.zip"); } > "$sums"
+
+          key="$RUNNER_TEMP/update-signing-key.pem"
+          (umask 077; printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key")
+          "$ossl" pkeyutl -sign -rawin -inkey "$key" -in "$sums" -out "$sums.sig"
+          rm -f "$key"
+
+          # Verify with the key compiled into the app, so a wrong secret fails here, not on users' machines.
+          hex=$(grep -o 'publicKey = Data(hex: "[0-9a-f]\{64\}"' Sources/FactoryCore/Update.swift | grep -o '[0-9a-f]\{64\}')
+          echo "302a300506032b6570032100$hex" | xxd -r -p > "$RUNNER_TEMP/pub.der"
+          "$ossl" pkeyutl -verify -pubin -keyform DER -inkey "$RUNNER_TEMP/pub.der" -rawin -in "$sums" -sigfile "$sums.sig"
+          cat "$sums"
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(cat VERSION)
+          gh release create "$GITHUB_REF_NAME" --draft --title "AI Industry $v" --generate-notes \
+            "build/AI-Industry-$v-macos-arm64.zip" \
+            "build/AI-Industry-$v-checksums.txt" \
+            "build/AI-Industry-$v-checksums.txt.sig"
