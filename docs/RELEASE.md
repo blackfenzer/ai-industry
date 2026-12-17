@@ -85,7 +85,7 @@ macOS's `/usr/bin/openssl` is LibreSSL and may not support Ed25519 `-rawin`. If 
   ```sh
   curl -fsSL https://raw.githubusercontent.com/blackfenzer/ai-industry/main/scripts/install.sh | sh
   ```
-  It downloads the latest ZIP, checks it against the release's checksum list, and installs to `/Applications`, or to `~/Applications` if that isn't writable. The checksum here only proves the download is intact; the in-app updater is what checks the signature.
+  It downloads the latest ZIP and checks that the checksum list names that version. If OpenSSL 3+ is on `PATH` or installed by Homebrew, it also verifies the Ed25519 signature; macOS's own LibreSSL can't, so without OpenSSL 3 it relies on TLS and the checksum, and says so. It then checks the ZIP's SHA-256 and installs to `/Applications`, or to `~/Applications` if that isn't writable.
 - **Manual:** download the ZIP from the release page, unzip it, and move `AI Industry.app` to Applications.
 
 ## Automated validation
@@ -133,3 +133,9 @@ Record the macOS version, the build revision, and the result of each check.
 - The jump to the host app depends on `__CFBundleIdentifier` being set in the shell that runs Claude Code. Terminal, iTerm2, and VS Code set it. When it's missing, the jump button is disabled.
 - A `Stop` from one session idles the whole factory, even if another session in the same repo is still busy.
 - Actions are pinned by commit: `checkout` is v7.0.1 and `upload-artifact` is v7.0.2. Bump both together when GitHub retires a runtime.
+- The hook server has no shared secret. To keep out web pages, including DNS rebinding, it accepts only requests that meet all of these:
+  - no `Origin` header;
+  - a `Host` of `127.0.0.1` or `localhost`;
+  - a JSON `Content-Type`.
+
+  Any local process can still post events. That's harmless: the app only draws and notifies.

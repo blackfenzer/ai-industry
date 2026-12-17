@@ -53,6 +53,12 @@ public final class HookServer: @unchecked Sendable {
             case .tooLarge: respond(c, 413)
             case let .request(method, path, headers, body):
                 guard method == "POST", path.split(separator: "?").first == "/events" else { return respond(c, 404) }
+                // Browsers always send Origin on a POST and can't send JSON cross-origin without a preflight
+                // we never answer, so this shuts out web pages (and DNS rebinding) without a shared secret.
+                guard headers["origin"] == nil,
+                      headers["host"].map({ $0.hasPrefix("127.0.0.1:") || $0.hasPrefix("localhost:") }) ?? false
+                else { return respond(c, 403) }
+                guard headers["content-type"]?.lowercased().hasPrefix("application/json") == true else { return respond(c, 415) }
                 guard let event = HookEvent(json: body) else { return respond(c, 400) }
                 respond(c, 200)
                 let host = headers["x-host-bundle"].flatMap { $0.isEmpty ? nil : $0 }
@@ -62,7 +68,8 @@ public final class HookServer: @unchecked Sendable {
     }
 
     private func respond(_ c: NWConnection, _ code: Int) {
-        let reason = [200: "OK", 400: "Bad Request", 404: "Not Found", 413: "Payload Too Large"][code] ?? ""
+        let reason = [200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 413: "Payload Too Large",
+                      415: "Unsupported Media Type"][code] ?? ""
         let text = "HTTP/1.1 \(code) \(reason)\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
         c.send(content: Data(text.utf8), completion: .contentProcessed { _ in c.cancel() })
     }

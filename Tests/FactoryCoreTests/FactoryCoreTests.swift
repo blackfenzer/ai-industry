@@ -19,10 +19,12 @@ private func ev(_ name: String, _ tool: String? = nil, cwd: String = "/tmp/ai-in
     let port = try await server.start()
     defer { server.stop() }
 
-    func post(_ body: String, path: String = "/events") async throws -> (Int, String) {
+    func post(_ body: String, path: String = "/events", type: String = "application/json",
+              origin: String? = nil) async throws -> (Int, String) {
         var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
         req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(type, forHTTPHeaderField: "Content-Type")
+        req.setValue(origin, forHTTPHeaderField: "Origin")
         req.httpBody = Data(body.utf8)
         let (data, resp) = try await URLSession.shared.data(for: req)
         return ((resp as! HTTPURLResponse).statusCode, String(decoding: data, as: UTF8.self))
@@ -39,6 +41,10 @@ private func ev(_ name: String, _ tool: String? = nil, cwd: String = "/tmp/ai-in
 
     #expect(try await post("not json").0 == 400)
     #expect(try await post("{}", path: "/nope").0 == 404)
+    // A web page can't forge events: browsers send Origin, and can't send JSON cross-origin without preflight.
+    let valid = #"{"session_id":"x","hook_event_name":"Stop","cwd":"/tmp"}"#
+    #expect(try await post(valid, origin: "https://evil.example").0 == 403)
+    #expect(try await post(valid, type: "text/plain").0 == 415)
 }
 
 @Test func parserWaitsForBodyAndCapsSize() {
