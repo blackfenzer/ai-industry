@@ -1,5 +1,6 @@
 import AppKit
 import FactoryCore
+import QuartzCore
 import SwiftUI
 
 private let T: CGFloat = 32  // points per tile at 1×
@@ -9,12 +10,14 @@ struct FactoryView: View {
     @ViewState private var selected: Facility.Kind?
     @ViewState private var zoom: CGFloat = 1
     @ViewState private var pinchStart: CGFloat?
+    @ViewState private var showFPS = true
+    @ViewState private var meter = FrameMeter()
 
     var body: some View {
         let layout = FactoryLayout(specialists: factory.specialists.count)
         HStack(spacing: 0) {
             ScrollView([.horizontal, .vertical]) {
-                FloorCanvas(factory: factory, layout: layout, selected: selected, zoom: zoom)
+                FloorCanvas(factory: factory, layout: layout, selected: selected, zoom: zoom, meter: meter)
                     .frame(width: layout.size.width * T * zoom, height: layout.size.height * T * zoom)
                     .contentShape(Rectangle())
                     .onTapGesture { p in
@@ -23,6 +26,9 @@ struct FactoryView: View {
                     }
             }
             .background(Color.floor)
+            .overlay(alignment: .topTrailing) {
+                if showFPS { FPSBadge(meter: meter).padding(8) }
+            }
             .gesture(MagnifyGesture()
                 .onChanged { v in
                     let start = pinchStart ?? zoom
@@ -42,6 +48,8 @@ struct FactoryView: View {
             ToolbarItemGroup {
                 Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoom = max(0.5, zoom - 0.25) }
                 Button("Zoom In", systemImage: "plus.magnifyingglass") { zoom = min(2, zoom + 0.25) }
+                Toggle(isOn: $showFPS) { Label("FPS", systemImage: "speedometer") }
+                    .help("Show frame rate and draw time")
             }
         }
     }
@@ -65,7 +73,7 @@ func renderSnapshot(to path: String) -> Bool {
     for (_, event) in Simulator.script().prefix(14) { store.ingest(event) }
     guard let factory = store.factories.first else { return false }
     let layout = FactoryLayout(specialists: factory.specialists.count)
-    let renderer = ImageRenderer(content: FloorCanvas(factory: factory, layout: layout, selected: nil, zoom: 1)
+    let renderer = ImageRenderer(content: FloorCanvas(factory: factory, layout: layout, selected: nil, zoom: 1, meter: nil)
         .frame(width: layout.size.width * T, height: layout.size.height * T)
         .background(Color.floor))
     renderer.scale = 2
@@ -74,25 +82,136 @@ func renderSnapshot(to path: String) -> Bool {
     return (try? png.write(to: URL(fileURLWithPath: path))) != nil
 }
 
+/// `AIIndustry --bench`: times the motion layer's draw closure (the same number the FPS badge shows)
+/// over 240 offscreen renders of the clogged mid-run floor with 2 subagents.
+@MainActor
+func benchmark() -> String {
+    let store = FactoryStore()
+    for (_, event) in Simulator.script().prefix(14) { store.ingest(event) }
+    guard let factory = store.factories.first else { return "no factory" }
+    let layout = FactoryLayout(specialists: factory.specialists.count)
+    let meter = FrameMeter()
+    var samples: [Double] = []
+    for i in 0..<260 {
+        // A fresh renderer each time forces a real draw (a reused one returns its cached image).
+        let renderer = ImageRenderer(content: FloorCanvas(factory: factory, layout: layout, selected: nil, zoom: 1, meter: meter)
+            .frame(width: layout.size.width * T, height: layout.size.height * T))
+        _ = renderer.cgImage
+        if i >= 20 { samples.append(meter.lastMs) }  // skip warm-up
+    }
+    samples.sort()
+    let median = samples[samples.count / 2], p95 = samples[samples.count * 95 / 100]
+    let hz = NSScreen.main?.maximumFramesPerSecond ?? 60
+    // CPU time to build one frame's draw list; GPU rasterization comes after and isn't in this number.
+    return String(format: "motion layer CPU per frame: median %.3f ms, p95 %.3f ms (budget at %d Hz: %.2f ms, %.1f%% used)",
+                  median, p95, hz, 1000 / Double(hz), p95 / (1000 / Double(hz)) * 100)
+}
+
+/// Counts real Canvas draws (not timeline ticks) in the last second, and how long each draw closure takes.
+/// Only touched on the main thread, where Canvas draws.
+final class FrameMeter: @unchecked Sendable {
+    private var stamps: [CFTimeInterval] = []
+    private(set) var lastMs = 0.0
+    private(set) var avgMs = 0.0
+
+    func record(since start: CFTimeInterval) {
+        let end = CACurrentMediaTime()
+        lastMs = (end - start) * 1000
+        avgMs = avgMs == 0 ? lastMs : avgMs * 0.9 + lastMs * 0.1
+        stamps.append(end)
+        while let first = stamps.first, end - first > 1 { stamps.removeFirst() }
+    }
+
+    /// Frames drawn in the last second; 0 once drawing has stopped (timeline paused).
+    var fps: Int {
+        guard let last = stamps.last, CACurrentMediaTime() - last < 0.25 else { return 0 }
+        return stamps.count
+    }
+}
+
+private struct FPSBadge: View {
+    let meter: FrameMeter
+    private let hz = NSScreen.main?.maximumFramesPerSecond ?? 60
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            let fps = meter.fps
+            Text(fps == 0 ? "PAUSED · idle · \(hz) Hz display"
+                 : String(format: "%d FPS / %d Hz · cpu %.2f ms", fps, hz, meter.avgMs))
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(fps == 0 ? Color.inkDim : fps >= hz * 9 / 10 ? Color.done : Color.belt)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Color.panel.opacity(0.92))
+                .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.edge, lineWidth: 1))
+        }
+        .accessibilityLabel("Frame rate")
+    }
+}
+
+/// The grid never animates: it lives outside the TimelineView, is Equatable so store changes skip it,
+/// and is flattened once with drawingGroup instead of being redrawn every frame.
+private struct GridLayer: View, Equatable {
+    let size: CGSize
+    let zoom: CGFloat
+
+    var body: some View {
+        Canvas { ctx, _ in
+            ctx.scaleBy(x: zoom, y: zoom)
+            let w = Int(size.width), h = Int(size.height)
+            for x in 0...w {
+                var p = Path()
+                p.move(to: CGPoint(x: CGFloat(x) * T, y: 0))
+                p.addLine(to: CGPoint(x: CGFloat(x) * T, y: CGFloat(h) * T))
+                ctx.stroke(p, with: .color(x % 4 == 0 ? .gridMajor : .gridMinor), lineWidth: 1)
+            }
+            for y in 0...h {
+                var p = Path()
+                p.move(to: CGPoint(x: 0, y: CGFloat(y) * T))
+                p.addLine(to: CGPoint(x: CGFloat(w) * T, y: CGFloat(y) * T))
+                ctx.stroke(p, with: .color(y % 4 == 0 ? .gridMajor : .gridMinor), lineWidth: 1)
+            }
+            for x in stride(from: 0, through: w, by: 4) {
+                for y in stride(from: 0, through: h, by: 4) {
+                    ctx.draw(Text("\(x),\(y)").font(.system(size: 7, design: .monospaced)).foregroundColor(.rail),
+                             at: CGPoint(x: CGFloat(x) * T + 2, y: CGFloat(y) * T + 2), anchor: .topLeading)
+                }
+            }
+        }
+        .drawingGroup()
+    }
+}
+
 private struct FloorCanvas: View {
     let factory: Factory
     let layout: FactoryLayout
     let selected: Facility.Kind?
     let zoom: CGFloat
+    let meter: FrameMeter?
 
     private var moving: Bool {
         factory.all.contains { $0.status == .active || $0.status == .clogged || ($0.lastPacket?.timeIntervalSinceNow ?? -9) > -1.5 }
     }
 
     var body: some View {
-        TimelineView(.animation(paused: !moving)) { timeline in
+        ZStack(alignment: .topLeading) {
+            GridLayer(size: layout.size, zoom: zoom).equatable()
+            // Static layer: tracks, facilities, text and icons. Redrawn only when the store changes.
             Canvas { ctx, _ in
                 ctx.scaleBy(x: zoom, y: zoom)
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                drawGrid(&ctx)
-                for belt in layout.belts { drawBelt(&ctx, belt, t, timeline.date) }
-                for (node, rect) in layout.rects { drawNode(&ctx, node, scaled(rect.cg), t) }
+                for belt in layout.belts { drawTrack(&ctx, belt) }
+                for (node, rect) in layout.rects { drawNode(&ctx, node, scaled(rect.cg)) }
                 for belt in layout.belts { drawPorts(&ctx, belt) }
+            }
+            // Motion layer at display rate: only chevrons, packets, LEDs and progress bars, all from timeline.date.
+            TimelineView(.animation(paused: !moving)) { timeline in
+                Canvas { ctx, _ in
+                    let start = CACurrentMediaTime()
+                    ctx.scaleBy(x: zoom, y: zoom)
+                    let t = timeline.date.timeIntervalSinceReferenceDate
+                    for belt in layout.belts { drawFlow(&ctx, belt, t, timeline.date) }
+                    for (node, rect) in layout.rects { drawMotion(&ctx, node, scaled(rect.cg), t) }
+                    meter?.record(since: start)
+                }
             }
         }
         .accessibilityLabel("\(factory.name) factory floor, \(factory.status.rawValue)")
@@ -114,41 +233,19 @@ private struct FloorCanvas: View {
         return facility(node)?.status ?? .idle
     }
 
-    // MARK: grid
-
-    private func drawGrid(_ ctx: inout GraphicsContext) {
-        let w = Int(layout.size.width), h = Int(layout.size.height)
-        for x in 0...w {
-            var p = Path()
-            p.move(to: CGPoint(x: CGFloat(x) * T, y: 0))
-            p.addLine(to: CGPoint(x: CGFloat(x) * T, y: CGFloat(h) * T))
-            ctx.stroke(p, with: .color(x % 4 == 0 ? .gridMajor : .gridMinor), lineWidth: 1)
-        }
-        for y in 0...h {
-            var p = Path()
-            p.move(to: CGPoint(x: 0, y: CGFloat(y) * T))
-            p.addLine(to: CGPoint(x: CGFloat(w) * T, y: CGFloat(y) * T))
-            ctx.stroke(p, with: .color(y % 4 == 0 ? .gridMajor : .gridMinor), lineWidth: 1)
-        }
-        for x in stride(from: 0, through: w, by: 4) {
-            for y in stride(from: 0, through: h, by: 4) {
-                ctx.draw(Text("\(x),\(y)").font(.system(size: 7, design: .monospaced)).foregroundColor(.rail),
-                         at: CGPoint(x: CGFloat(x) * T + 2, y: CGFloat(y) * T + 2), anchor: .topLeading)
-            }
-        }
-    }
-
     // MARK: belts
 
-    private func drawBelt(_ ctx: inout GraphicsContext, _ belt: Belt, _ t: TimeInterval, _ now: Date) {
-        let into = status(belt.to)
-        let state: FacilityStatus = into == .clogged ? .clogged
-            : (into == .active || status(belt.from) == .active) ? .active : .idle
-
+    private func drawTrack(_ ctx: inout GraphicsContext, _ belt: Belt) {
         var path = Path()
         path.addLines(belt.points.map { CGPoint(x: $0.x * T, y: $0.y * T) })
         ctx.stroke(path, with: .color(.rail), style: StrokeStyle(lineWidth: 12, lineJoin: .miter))
         ctx.stroke(path, with: .color(.track), style: StrokeStyle(lineWidth: 10, lineJoin: .miter))
+    }
+
+    private func drawFlow(_ ctx: inout GraphicsContext, _ belt: Belt, _ t: TimeInterval, _ now: Date) {
+        let into = status(belt.to)
+        let state: FacilityStatus = into == .clogged ? .clogged
+            : (into == .active || status(belt.from) == .active) ? .active : .idle
 
         let color: Color = switch state {
         case .active: .belt
@@ -198,7 +295,22 @@ private struct FloorCanvas: View {
 
     // MARK: facilities
 
-    private func drawNode(_ ctx: inout GraphicsContext, _ node: Node, _ rect: CGRect, _ t: TimeInterval) {
+    /// Blinking LED and sweeping progress bar for working facilities; the rest of a facility is static.
+    private func drawMotion(_ ctx: inout GraphicsContext, _ node: Node, _ rect: CGRect, _ t: TimeInterval) {
+        guard let f = facility(node), f.status == .active else { return }
+        let r = rect.insetBy(dx: 2, dy: 2)
+        if Int(t * 3) % 2 == 0 {
+            ctx.fill(Path(ellipseIn: CGRect(x: r.maxX - 11, y: r.minY + 10, width: 6, height: 6)), with: .color(.belt))
+        }
+        let bar = CGRect(x: rect.minX + 2, y: rect.maxY - 18, width: rect.width - 4, height: 16)
+        var clipped = ctx
+        clipped.clip(to: Path(bar))
+        let phase = CGFloat((t * 0.8).truncatingRemainder(dividingBy: 1))
+        clipped.fill(Path(CGRect(x: bar.minX - 40 + phase * (bar.width + 40), y: bar.minY + 4, width: 40, height: bar.height - 8)),
+                     with: .color(.belt))
+    }
+
+    private func drawNode(_ ctx: inout GraphicsContext, _ node: Node, _ rect: CGRect) {
         switch node {
         case .splitter, .converger:
             let r = rect.insetBy(dx: 3, dy: 3)
@@ -209,7 +321,7 @@ private struct FloorCanvas: View {
             ctx.draw(img, at: CGPoint(x: r.midX, y: r.midY))
         case .depot:
             let stored = factory.all.filter { $0.result != nil }.count
-            frame(&ctx, rect, accent: .done, code: "STASH-01", selected: false, t: t, blink: false)
+            frame(&ctx, rect, accent: .done, code: "STASH-01", selected: false, blink: false)
             icon(&ctx, "shippingbox", rect, .done)
             title(&ctx, "STASH", rect)
             ctx.draw(Text("\(stored) results").font(.system(size: 9, design: .monospaced)).foregroundColor(.inkDim),
@@ -218,7 +330,7 @@ private struct FloorCanvas: View {
             guard let f = facility(node) else { return }
             let isPAC = node == .pac
             frame(&ctx, rect, accent: f.status.color, code: "\(f.code) // \(isPAC ? "CORE" : f.title)",
-                  selected: selected == f.kind, t: t, blink: f.status == .active)
+                  selected: selected == f.kind, blink: f.status == .active)
             icon(&ctx, symbol(node), rect, f.status == .idle ? .inkDim : f.status.color)
             title(&ctx, isPAC ? factory.name.uppercased() : f.title, rect)
             let detail = isPAC ? "\(factory.sessions.count) sess · \(factory.specialists.count) agents" : (f.action.isEmpty ? "standby" : f.action)
@@ -229,7 +341,7 @@ private struct FloorCanvas: View {
                     .font(.system(size: 9, design: .monospaced)).foregroundColor(.inkDim.opacity(0.7)),
                          at: CGPoint(x: rect.minX + 8, y: rect.minY + 76), anchor: .leading)
             }
-            statusBar(&ctx, f.status, rect, t)
+            statusBar(&ctx, f.status, rect)
         }
     }
 
@@ -244,7 +356,7 @@ private struct FloorCanvas: View {
     }
 
     private func frame(_ ctx: inout GraphicsContext, _ rect: CGRect, accent: Color, code: String, selected: Bool,
-                       t: TimeInterval, blink: Bool) {
+                       blink: Bool) {
         let r = rect.insetBy(dx: 2, dy: 2)
         let shape = Path(roundedRect: r, cornerRadius: 2)
         ctx.fill(shape, with: .color(.panel))
@@ -252,9 +364,9 @@ private struct FloorCanvas: View {
         ctx.fill(Path(CGRect(x: r.minX, y: r.minY, width: r.width, height: 4)), with: .color(accent))
         ctx.draw(Text(truncate(code, Int((r.width - 22) / 4.85), tail: true)).font(.system(size: 8, weight: .medium, design: .monospaced)).foregroundColor(.inkDim),
                  at: CGPoint(x: r.minX + 6, y: r.minY + 13), anchor: .leading)
-        let ledOn = !blink || Int(t * 3) % 2 == 0
+        // A blinking LED is drawn dim here; the motion layer lights it on the beat.
         ctx.fill(Path(ellipseIn: CGRect(x: r.maxX - 11, y: r.minY + 10, width: 6, height: 6)),
-                 with: .color(ledOn ? accent : accent.opacity(0.3)))
+                 with: .color(blink ? accent.opacity(0.3) : accent))
         var line = Path()
         line.move(to: CGPoint(x: r.minX, y: r.minY + 22))
         line.addLine(to: CGPoint(x: r.maxX, y: r.minY + 22))
@@ -272,7 +384,7 @@ private struct FloorCanvas: View {
                  at: CGPoint(x: rect.minX + 28, y: rect.minY + 36), anchor: .leading)
     }
 
-    private func statusBar(_ ctx: inout GraphicsContext, _ status: FacilityStatus, _ rect: CGRect, _ t: TimeInterval) {
+    private func statusBar(_ ctx: inout GraphicsContext, _ status: FacilityStatus, _ rect: CGRect) {
         let r = CGRect(x: rect.minX + 2, y: rect.maxY - 18, width: rect.width - 4, height: 16)
         ctx.fill(Path(r), with: .color(.track))
         switch status {
@@ -295,11 +407,7 @@ private struct FloorCanvas: View {
             hazard.draw(Text("⚠ CLOGGED").font(.system(size: 8, weight: .heavy, design: .monospaced)).foregroundColor(.alarm),
                         at: CGPoint(x: label.midX, y: label.midY))
         case .active:
-            var bar = ctx
-            bar.clip(to: Path(r))
-            let phase = CGFloat((t * 0.8).truncatingRemainder(dividingBy: 1))
-            bar.fill(Path(CGRect(x: r.minX - 40 + phase * (r.width + 40), y: r.minY + 4, width: 40, height: r.height - 8)),
-                     with: .color(.belt))
+            break  // the sweep is drawn by the motion layer
         case .complete:
             ctx.fill(Path(CGRect(x: r.minX, y: r.minY + 6, width: r.width, height: 4)), with: .color(.done))
         case .idle:

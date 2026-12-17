@@ -62,6 +62,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
             exit(renderSnapshot(to: args[i + 1]) ? 0 : 1)
         }
+        if args.contains("--bench") {
+            print(benchmark())
+            exit(0)
+        }
         NSApp.setActivationPolicy(.regular)
         let store = model.store
         store.onChange = {
@@ -79,7 +83,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         Task {
             do {
                 let server = try HookServer { event, host in
-                    Task { @MainActor in store.ingest(event, hostBundle: host) }
+                    // JSON is already parsed on the server queue; resolve git here too, then hop to main.
+                    let identity = store.resolver.identity(for: event.cwd)
+                    Task { @MainActor in store.ingest(event, hostBundle: host, identity: identity) }
                 }
                 self.server = server
                 _ = try await server.start()

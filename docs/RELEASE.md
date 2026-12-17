@@ -96,6 +96,7 @@ Run these from the repository root:
 swift test
 scripts/bundle.sh
 .build/debug/AIIndustry --snapshot /tmp/factory.png   # renders the simulator mid-run, no window needed
+.build/release/AIIndustry --bench                     # motion-layer CPU per frame vs the display's frame budget
 ```
 
 `swift test` covers the following. CI runs the first two commands on every pull request and on every push to `main`.

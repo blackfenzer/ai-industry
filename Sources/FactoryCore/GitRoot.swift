@@ -1,15 +1,17 @@
 import Foundation
 
 /// Maps a session's `cwd` to its factory: the git common dir (shared by all worktrees), or the cwd itself.
-@MainActor
-public final class GitRoot {
-    private var cache: [String: (id: String, name: String)] = [:]
+/// Thread-safe so the hook server can run `git` on its own queue, never on the main thread.
+public final class GitRoot: @unchecked Sendable {
+    public typealias Identity = (id: String, name: String)
+    private var cache: [String: Identity] = [:]
+    private let lock = NSLock()
 
     public init() {}
 
-    public func identity(for cwd: String?) -> (id: String, name: String) {
+    public func identity(for cwd: String?) -> Identity {
         guard let cwd, !cwd.isEmpty else { return ("unknown", "unknown") }
-        if let hit = cache[cwd] { return hit }
+        if let hit = lock.withLock({ cache[cwd] }) { return hit }
         let result: (id: String, name: String)
         if let common = Self.commonDir(cwd) {
             let url = URL(fileURLWithPath: common)
@@ -19,11 +21,11 @@ public final class GitRoot {
         } else {
             result = (cwd, (cwd as NSString).lastPathComponent)
         }
-        cache[cwd] = result
+        lock.withLock { cache[cwd] = result }
         return result
     }
 
-    // ponytail: runs git synchronously on the main actor; cached per cwd, so it's once per directory.
+    // Blocks the calling thread for one `git` run per new cwd; callers keep it off the main thread.
     static func commonDir(_ cwd: String) -> String? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/git")

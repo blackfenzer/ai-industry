@@ -110,7 +110,7 @@ public final class FactoryStore {
     /// (title, body, session_id) for a user-facing notification.
     @ObservationIgnored public var onNotify: ((String, String, String) -> Void)?
     @ObservationIgnored public var onChange: (() -> Void)?
-    @ObservationIgnored private let resolver: GitRoot
+    public nonisolated let resolver: GitRoot
 
     public init(resolver: GitRoot = GitRoot()) { self.resolver = resolver }
 
@@ -120,8 +120,9 @@ public final class FactoryStore {
         factories.lazy.compactMap { $0.sessions[session] }.first { !$0.isEmpty }
     }
 
-    public func ingest(_ e: HookEvent, hostBundle: String? = nil, now: Date = Date()) {
-        let (id, name) = resolver.identity(for: e.cwd)
+    /// Pass `identity` resolved off the main thread (the app does); without it git runs here, which is fine for tests.
+    public func ingest(_ e: HookEvent, hostBundle: String? = nil, identity: GitRoot.Identity? = nil, now: Date = Date()) {
+        let (id, name) = identity ?? resolver.identity(for: e.cwd)
         let index = factories.firstIndex { $0.id == id } ?? {
             factories.append(Factory(id: id, name: name))
             return factories.count - 1

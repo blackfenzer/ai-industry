@@ -67,6 +67,15 @@ Every facility snaps to integer tiles and has `2pt` corners, a `1.5pt` border (`
 ### 1.5 Color tokens
 Background `#14181A`, panel `#1B2024`, border `#2E373D`. Active/belt `#F5C518`. Idle/complete `#38BDF8`. Clogged `#FF4D4F`. Primary text `#F1F5F9`, secondary text `#94A3B8`.
 
+### 1.6 120 FPS ProMotion performance rules
+- Drive all belt chevron and packet motion from `TimelineView(.animation(paused: !moving))` with `timeline.date` math. Never mutate state on a timer.
+- Draw in three layers:
+  - **Grid:** an `Equatable` Canvas with `.drawingGroup()`. It is never redrawn by animation or store changes.
+  - **Static:** belt tracks, facilities, text, icons and ports. Redrawn only when the store changes.
+  - **Motion:** chevrons, packets, LED blink and progress sweep. This is the only layer drawn at display rate.
+- Parse hook JSON on the `NWListener` queue, and run `git` there too (via `GitRoot`, which is thread-safe). Hop to the main actor only to apply the event.
+- **Measure:** the FPS badge on the factory floor (toolbar toggle) shows real Canvas draws per second against the display's maximum rate, plus the motion layer's CPU per frame. `AIIndustry --bench` prints the same CPU figure offscreen. The CPU figure is the time to build the draw list, not GPU raster time.
+
 ---
 
 ## PART 2: FUNCTIONAL REQUIREMENTS (each has a test)
